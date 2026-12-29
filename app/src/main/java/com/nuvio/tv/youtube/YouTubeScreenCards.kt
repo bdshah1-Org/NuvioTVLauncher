@@ -250,9 +250,9 @@ internal fun BoxScope.CardMarks(item: YtItem) {
     val watched = remember(item.videoId, item.percentWatched, progressChanges) {
         cardWatchedPercent(context, item.videoId, item.percentWatched)
     }
-    // Started and not finished: how far you got, the same bar as Home's Continue Watching tiles (theme
-    // colour, 3 dp, rounded, inset from the edges) instead of YouTube's red strip on the bottom edge.
-    if (watched in 1..94 && item.kind == YtKind.VIDEO && !item.isLive) {
+    // Started or finished: how far you got (full from 95% up), the same bar as Home's Continue Watching tiles
+    // (theme colour, 3 dp, rounded, inset from the edges) instead of YouTube's red strip on the bottom edge.
+    if (watched > 0 && item.kind == YtKind.VIDEO && !item.isLive) {
         Box(
             Modifier
                 .align(Alignment.BottomStart)
@@ -263,7 +263,7 @@ internal fun BoxScope.CardMarks(item: YtItem) {
                 .background(NuTubeColors.Shade.copy(alpha = 0.3f))
         ) {
             Box(
-                Modifier.fillMaxWidth(watched / 100f).clip(RoundedCornerShape(1.5.dp)).height(3.dp)
+                Modifier.fillMaxWidth(if (watched >= 95) 1f else watched / 100f).clip(RoundedCornerShape(1.5.dp)).height(3.dp)
                     .background(NuvioTheme.colors.Secondary)
             )
         }

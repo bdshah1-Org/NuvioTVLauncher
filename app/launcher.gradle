@@ -21,14 +21,20 @@ android.defaultConfig.buildConfigField("boolean", "DISCOVER_ENABLED", "true")
 androidComponents.onVariants(androidComponents.selector().withBuildType("debug")) { variant ->
     def isPlaystore = variant.productFlavors.any { it.second == "playstore" }
     // -PlivetvDebugAppId=<id> installs a debug build next to another copy (own data, own icon).
-    def debugAppId = (project.findProperty("livetvDebugAppId") as String)?.trim() ?: "com.nuvio.tv.launcher"
+    def debugAppId = (project.findProperty("livetvDebugAppId") as String)?.trim() ?: "bid.shahus.nuviohome.launcher"
     variant.applicationId.set(isPlaystore ? "com.nuvio.appdebug" : debugAppId)
 }
 androidComponents.onVariants(androidComponents.selector().withBuildType("release")) { variant ->
     def isPlaystore = variant.productFlavors.any { it.second == "playstore" }
     // Test builds (-PlivetvTestBuild=true) get their own ID, so they install next to the real app.
     def testBuild = (project.findProperty("livetvTestBuild") as String)?.toBoolean() == true
-    if (!isPlaystore) variant.applicationId.set(testBuild ? "com.nuvio.tv.launcher.test" : "com.nuvio.tv.launcher")
+    def releaseAppId = (project.findProperty("livetvAppId") as String)?.trim() ?: "bid.shahus.nuviohome.launcher"
+    if (!isPlaystore) variant.applicationId.set(testBuild ? "${releaseAppId}.test" : releaseAppId)
+}
+androidComponents.onVariants(androidComponents.selector().withBuildType("benchmark")) { variant ->
+    def isPlaystore = variant.productFlavors.any { it.second == "playstore" }
+    def releaseAppId = (project.findProperty("livetvAppId") as String)?.trim() ?: "bid.shahus.nuviohome.launcher"
+    if (!isPlaystore) variant.applicationId.set("${releaseAppId}.benchmark")
 }
 
 // The official Nuvio account server and its publishable (public by design) client key, used when a build
@@ -53,21 +59,44 @@ def launcherSupabase = { String key, String fallback, List sources ->
     }
     fallback
 }
+def launcherQuote = { String value ->
+    "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+}
 def debugSources = [{ k -> launcherDevProps.getProperty(k) }, { k -> launcherLocalProps.getProperty(k) }]
 def releaseSources = [{ k -> System.getenv(k) }, { k -> launcherLocalProps.getProperty(k) }]
+def applyLauncherBuildConfig = { buildType, sources ->
+    buildType.buildConfigField("String", "SUPABASE_URL", launcherQuote(launcherSupabase("NUVIO_SUPABASE_URL", launcherDefaultSupabaseUrl, sources)))
+    buildType.buildConfigField("String", "SUPABASE_ANON_KEY", launcherQuote(launcherSupabase("NUVIO_SUPABASE_ANON_KEY", launcherDefaultSupabaseAnonKey, sources)))
+    buildType.buildConfigField("String", "SUPABASE_FALLBACK_URL", launcherQuote(launcherSupabase("NUVIO_SUPABASE_FALLBACK_URL", "", sources)))
+    buildType.buildConfigField("String", "TV_LOGIN_WEB_BASE_URL", launcherQuote(launcherSupabase("TV_LOGIN_WEB_BASE_URL", "https://nuvio.tv/tv-login", sources)))
+    buildType.buildConfigField("String", "DEVICE_LOGIN_WEB_BASE_URL", launcherQuote(launcherSupabase("DEVICE_LOGIN_WEB_BASE_URL", "https://nuvio.tv/link", sources)))
+    buildType.buildConfigField("String", "SETUP_SYNC_URL", launcherQuote(launcherSupabase("SETUP_SYNC_URL", "", sources)))
+    buildType.buildConfigField("String", "SETUP_SYNC_APP_KEY", launcherQuote(launcherSupabase("SETUP_SYNC_APP_KEY", "", sources)))
+    buildType.buildConfigField("String", "TRAKT_CLIENT_ID", launcherQuote(launcherSupabase("TRAKT_CLIENT_ID", "", sources)))
+    buildType.buildConfigField("String", "TRAKT_CLIENT_SECRET", launcherQuote(launcherSupabase("TRAKT_CLIENT_SECRET", "", sources)))
+    buildType.buildConfigField("String", "TRAKT_API_URL", launcherQuote(launcherSupabase("TRAKT_API_URL", "https://api.trakt.tv/", sources)))
+    buildType.buildConfigField("String", "TRAKT_REDIRECT_URI", launcherQuote(launcherSupabase("TRAKT_REDIRECT_URI", "urn:ietf:wg:oauth:2.0:oob", sources)))
+    buildType.buildConfigField("String", "HOME_UPDATE_FEED_URL", launcherQuote(launcherSupabase("NUVIO_HOME_UPDATE_FEED_URL", "", sources)))
+    buildType.buildConfigField("String", "HOME_UPDATE_FEED_LAN_IP", launcherQuote(launcherSupabase("NUVIO_HOME_UPDATE_FEED_LAN_IP", "", sources)))
+}
 def debugType = android.buildTypes.getByName("debug")
-debugType.buildConfigField("String", "SUPABASE_URL", "\"${launcherSupabase("NUVIO_SUPABASE_URL", launcherDefaultSupabaseUrl, debugSources)}\"".toString())
-debugType.buildConfigField("String", "SUPABASE_ANON_KEY", "\"${launcherSupabase("NUVIO_SUPABASE_ANON_KEY", launcherDefaultSupabaseAnonKey, debugSources)}\"".toString())
-def releaseType = android.buildTypes.getByName("release")
-releaseType.buildConfigField("String", "SUPABASE_URL", "\"${launcherSupabase("NUVIO_SUPABASE_URL", launcherDefaultSupabaseUrl, releaseSources)}\"".toString())
-releaseType.buildConfigField("String", "SUPABASE_ANON_KEY", "\"${launcherSupabase("NUVIO_SUPABASE_ANON_KEY", launcherDefaultSupabaseAnonKey, releaseSources)}\"".toString())
+applyLauncherBuildConfig(debugType, debugSources)
+["release", "benchmark"].each { typeName ->
+    def buildType = android.buildTypes.findByName(typeName)
+    if (buildType != null) applyLauncherBuildConfig(buildType, releaseSources)
+}
 
 // Episode ratings (episode cards, the show page's ratings section) come from SeriesGraph, the service NuvioTV's apps
 // use. Its address was only ever set by a secret this repo never had, so every build asked http://localhost/ and no
 // episode showed a rating. Same lookup order as above, with the public service as the fallback.
 def launcherDefaultSeriesGraphUrl = "https://seriesgraph.com/"
 debugType.buildConfigField("String", "IMDB_RATINGS_API_BASE_URL", "\"${launcherSupabase("IMDB_RATINGS_API_BASE_URL", launcherDefaultSeriesGraphUrl, debugSources)}\"".toString())
-releaseType.buildConfigField("String", "IMDB_RATINGS_API_BASE_URL", "\"${launcherSupabase("IMDB_RATINGS_API_BASE_URL", launcherDefaultSeriesGraphUrl, releaseSources)}\"".toString())
+["release", "benchmark"].each { typeName ->
+    def buildType = android.buildTypes.findByName(typeName)
+    if (buildType != null) {
+        buildType.buildConfigField("String", "IMDB_RATINGS_API_BASE_URL", "\"${launcherSupabase("IMDB_RATINGS_API_BASE_URL", launcherDefaultSeriesGraphUrl, releaseSources)}\"".toString())
+    }
+}
 
 // On-device ADB client used by the phone-driven Home button setup (runs the commands on this TV).
 dependencies.add("fullImplementation", "com.github.MuntashirAkon:libadb-android:3.0.0")

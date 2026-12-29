@@ -141,7 +141,7 @@ class UpdateJobService : JobService() {
         if (tag == preferences.ignoredTag.first()) return
         playbackPolicy.checkpoint()
         // A background download may have completed after the user left Beta.
-        if (BuildConfig.NUVIO_CHANNEL != "test" && preferences.updateChannel.first() == UpdateChannel.STABLE &&
+        if (BuildConfig.NUVIO_CHANNEL != "test" && !HomeTvUpdateFeed.enabled && preferences.updateChannel.first() == UpdateChannel.STABLE &&
             VersionUtils.isPrerelease(tag)
         ) return
         Log.d(TAG, "Installing $tag while the device is idle")

@@ -12,6 +12,7 @@ import javax.inject.Singleton
 class ApkDownloader @Inject constructor(
     private val okHttpClient: OkHttpClient
 ) {
+    private val homeFeedClient by lazy { HomeTvUpdateFeed.clientFrom(okHttpClient) }
 
     suspend fun download(
         url: String,
@@ -27,7 +28,13 @@ class ApkDownloader @Inject constructor(
                 .url(url)
                 .build()
 
-            okHttpClient.newCall(request).execute().use { response ->
+            val feedHost = HomeTvUpdateFeed.host
+            val client = if (HomeTvUpdateFeed.enabled && feedHost != null && request.url.host == feedHost) {
+                homeFeedClient
+            } else {
+                okHttpClient
+            }
+            client.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) {
                     error("Download failed: HTTP ${response.code}")
                 }

@@ -475,7 +475,7 @@ fun ClassicHomeContent(
         snapshotFlow { focusedCatalogItem }.collectLatest { item ->
             if (item == null) return@collectLatest
             if (stableTrailerPreviewUrls.value.containsKey(item.id)) return@collectLatest
-            delay(150)
+            delay(820)
             if (focusedCatalogItem?.id != item.id) return@collectLatest
             latestOnRequestTrailerPreview(item)
         }

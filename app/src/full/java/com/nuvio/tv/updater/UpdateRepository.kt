@@ -20,8 +20,15 @@ class UpdateRepository @Inject constructor(
     private val gitHubReleaseApi: GitHubReleaseApi,
     private val okHttpClient: OkHttpClient
 ) {
+    private val homeFeedClient by lazy { HomeTvUpdateFeed.clientFrom(okHttpClient) }
 
     suspend fun getLatestUpdate(channel: UpdateChannel, manual: Boolean = false): Result<AppUpdate> {
+        if (HomeTvUpdateFeed.isHomeBuild) {
+            if (!HomeTvUpdateFeed.enabled) {
+                return Result.failure(NoEligibleUpdateException(channel))
+            }
+            return runCatching { HomeTvUpdateFeed.latest(homeFeedClient, channel) }
+        }
         // Test builds are their own app: they update only from the tester-only service, never from
         // the public releases.
         if (BuildConfig.NUVIO_CHANNEL == "test") {
@@ -92,7 +99,13 @@ class UpdateRepository @Inject constructor(
 
     /** The release notes of the version already installed, or null when they can't be had. */
     suspend fun releaseNotes(tag: String): String? = runCatching {
-        if (BuildConfig.NUVIO_CHANNEL == "test") {
+        if (HomeTvUpdateFeed.isHomeBuild) {
+            if (HomeTvUpdateFeed.enabled) {
+                HomeTvUpdateFeed.latest(homeFeedClient, UpdateChannel.STABLE).takeIf { it.tag == tag }?.notes
+            } else {
+                null
+            }
+        } else if (BuildConfig.NUVIO_CHANNEL == "test") {
             latestTestBuild(UpdateChannel.BETA).takeIf { it.tag == tag }?.notes
         } else {
             gitHubReleaseApi.getReleaseByTag(BuildConfig.GITHUB_OWNER, BuildConfig.GITHUB_REPO, tag).body()?.body

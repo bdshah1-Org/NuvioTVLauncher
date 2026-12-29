@@ -189,7 +189,7 @@ class UpdateViewModel @Inject constructor(
     }
 
     private fun noUpdateFeedback(channel: UpdateChannel): String =
-        if (channel == UpdateChannel.STABLE && VersionUtils.isPrerelease(BuildConfig.VERSION_NAME)) {
+        if (!HomeTvUpdateFeed.isHomeBuild && channel == UpdateChannel.STABLE && VersionUtils.isPrerelease(BuildConfig.VERSION_NAME)) {
             context.getString(R.string.update_waiting_for_stable)
         } else {
             context.getString(R.string.update_latest_version)

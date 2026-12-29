@@ -433,7 +433,7 @@ fun ModernHomeContent(
                 return@LaunchedEffect
             }
             if (selection.focusKey == lastRequestedTrailerFocusKey) return@LaunchedEffect
-            delay(150)
+            delay(820)
             if (focusedCatalogSelection.value?.focusKey != selection.focusKey) return@LaunchedEffect
             onRequestTrailerPreview(
                 payload.itemId,

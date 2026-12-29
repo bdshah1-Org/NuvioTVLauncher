@@ -72,6 +72,7 @@ internal fun SharingSettingsContent(
     val cloud by live.cloudSync.state.collectAsStateWithLifecycle(); val parts by live.cloudSync.enabledParts.collectAsStateWithLifecycle()
     val drive by live.cloudSync.connection.collectAsStateWithLifecycle()
     val vault = live.cloudSync.vault
+    val homeSync = live.cloudSync.usesHomeSetupSync
     val vaultErasedAt = vault?.erasedAt?.collectAsStateWithLifecycle()?.value
     var vaultPage by remember { mutableStateOf<String?>(null) }
     val liveSettings by live.settings.collectAsStateWithLifecycle()
@@ -250,7 +251,7 @@ internal fun SharingSettingsContent(
                     if (SharingSections.SYNC in open) {
                         if (cloud.available) {
                             when {
-                                !drive.connected -> {
+                                !drive.connected && !homeSync -> {
                                     item(key = "drive_about") { SettingsNote(context.getString(if (vault != null) R.string.setup_vault_about else R.string.iptv_settings_your_playlists_guides_favorites_hidden_channels_and_live), indent) }
                                     item(key = "drive_connect") {
                                         if (vault != null) SettingsActionRow(context.getString(R.string.iptv_settings_turn_on), context.getString(R.string.iptv_settings_save_this_tv_s_setup_and_keep_every), onClick = { live.cloudSync.connect() }, enabled = !drive.busy, modifier = indent)
@@ -265,7 +266,7 @@ internal fun SharingSettingsContent(
                                 }
                                 else -> {
                                     item(key = "cloud_account") {
-                                        SettingsActionRow(context.getString(R.string.iptv_settings_account_2), context.getString(if (vault != null) R.string.setup_vault_account else R.string.iptv_settings_the_google_account_your_live_tv_setup_is),
+                                        SettingsActionRow(context.getString(R.string.iptv_settings_account_2), context.getString(if (vault != null || homeSync) R.string.setup_vault_account else R.string.iptv_settings_the_google_account_your_live_tv_setup_is),
                                             cloud.email ?: context.getString(R.string.iptv_settings_connected), onClick = {}, modifier = indent)
                                     }
                                     if (vaultErasedAt != null) {
@@ -294,7 +295,7 @@ internal fun SharingSettingsContent(
                                     item(key = "sync_now") {
                                         SettingsActionRow(context.getString(R.string.iptv_settings_sync_now), context.getString(R.string.iptv_settings_changes_also_sync_by_themselves_a_few_seconds), onClick = { live.cloudSync.syncNow() }, modifier = indent)
                                     }
-                                    item(key = "restore_prev") {
+                                    if (!homeSync) item(key = "restore_prev") {
                                         SettingsActionRow(context.getString(R.string.iptv_settings_restore_earlier_copy), context.getString(R.string.iptv_settings_go_back_to_the_copy_saved_before_the), modifier = indent, onClick = {
                                             confirm(context.getString(R.string.iptv_settings_restore_the_earlier_copy), context.getString(R.string.iptv_settings_this_tv_s_setup_is_replaced_with_the), context.getString(R.string.iptv_settings_restore)) { live.cloudSync.restorePrevious() }
                                         })
@@ -302,10 +303,17 @@ internal fun SharingSettingsContent(
                                 }
                             }
                             if (drive.connected) {
-                                if (vault != null) item(key = "vault_off") {
+                                if (homeSync && cloud.enabled) item(key = "home_off") {
+                                    SettingsActionRow(
+                                        context.getString(R.string.setup_vault_turn_off),
+                                        context.getString(R.string.setup_vault_turn_off_note),
+                                        onClick = live.cloudSync::turnOffHome,
+                                        modifier = indent
+                                    )
+                                } else if (vault != null) item(key = "vault_off") {
                                     SettingsActionRow(context.getString(R.string.setup_vault_turn_off), context.getString(R.string.setup_vault_turn_off_note), onClick = { vault.disconnect() }, modifier = indent)
-                                } else item(key = "drive_disconnect") { DriveDisconnectRow(indent) { confirm(context.getString(R.string.iptv_settings_disconnect_google_drive), context.getString(R.string.iptv_settings_this_tv_stops_syncing_your_backup_stays_in), context.getString(R.string.iptv_settings_disconnect)) { live.driveSync.disconnect() } } }
-                                if (cloud.enabled) item(key = "cloud_delete") {
+                                } else if (!homeSync) item(key = "drive_disconnect") { DriveDisconnectRow(indent) { confirm(context.getString(R.string.iptv_settings_disconnect_google_drive), context.getString(R.string.iptv_settings_this_tv_stops_syncing_your_backup_stays_in), context.getString(R.string.iptv_settings_disconnect)) { live.driveSync.disconnect() } } }
+                                if (cloud.enabled && !homeSync) item(key = "cloud_delete") {
                                     SettingsActionRow(context.getString(R.string.iptv_settings_delete_saved_setup), context.getString(R.string.iptv_settings_remove_the_saved_copy_and_stop_syncing), modifier = indent, onClick = {
                                         confirm(context.getString(R.string.iptv_settings_delete_the_saved_setup), context.getString(if (vault != null) R.string.setup_vault_delete_body else R.string.iptv_settings_the_saved_copy_is_deleted_and_this_tv), context.getString(R.string.action_delete)) { live.cloudSync.deleteCloudCopy() }
                                     })
@@ -313,7 +321,9 @@ internal fun SharingSettingsContent(
                             }
                             (cloud.message ?: drive.message)?.let { m -> item(key = "cloud_message") { SettingsNote(m, indent) } }
                         } else {
-                            item(key = "sync_unavailable") { SettingsNote(context.getString(R.string.iptv_settings_google_drive_sync_needs_to_be_set_up), indent) }
+                            item(key = "sync_unavailable") {
+                                SettingsNote(context.getString(if (homeSync) R.string.iptv_status_sync_unreachable else R.string.iptv_settings_google_drive_sync_needs_to_be_set_up), indent)
+                            }
                         }
                     }
                     // ------------------------------------------------ Backups

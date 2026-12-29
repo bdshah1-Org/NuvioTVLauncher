@@ -1,0 +1,228 @@
+name: Build Nuvio Home Launcher (FireTV ARMv7)
+
+on:
+  workflow_dispatch:
+    inputs:
+      version_code:
+        description: "Next Home Launcher APK version code (e.g. 1000001)"
+        required: true
+        type: number
+
+permissions:
+  contents: read
+
+jobs:
+  apk:
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'bdshah1-Org/NuvioTVLauncher' && github.ref == 'refs/heads/home-launcher'
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    environment: nuvio-home-launcher
+    env:
+      APPLICATION_ID: bid.shahus.nuviohome.launcher
+      APP_LABEL: Nuvio Home Launcher
+      CI_USE_DEBUG_SIGNING: "true"
+    steps:
+      - name: Check out the source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: vpn-android/native/go.mod
+          cache: false
+
+      - id: sdk
+        run: echo "root=${ANDROID_HOME:-$ANDROID_SDK_ROOT}" >> "$GITHUB_OUTPUT"
+
+      - id: ndk-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ steps.sdk.outputs.root }}/ndk/29.0.14206865
+            ${{ steps.sdk.outputs.root }}/cmake/3.22.1
+          key: android-ndk-29.0.14206865-cmake-3.22.1
+
+      - name: Install the NDK and CMake
+        if: steps.ndk-cache.outputs.cache-hit != 'true'
+        run: |
+          SDKMANAGER="${{ steps.sdk.outputs.root }}/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          "$SDKMANAGER" "ndk;29.0.14206865" "cmake;3.22.1" > /dev/null
+
+      - name: Prepare launcher version and app identity
+        env:
+          REQUESTED_VERSION_CODE: ${{ inputs.version_code }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os
+          import re
+          from pathlib import Path
+
+          gradle = Path("app/build.gradle.kts").read_text(encoding="utf-8")
+          match = re.search(r'^val launcherVersion = "([^"\n]+)"$', gradle, re.M)
+          if not match:
+              raise SystemExit("Could not find launcherVersion in app/build.gradle.kts.")
+          launcher_version = match.group(1)
+
+          version_code = int(os.environ["REQUESTED_VERSION_CODE"])
+          if version_code < 1_000_001 or version_code > 2_100_000_000:
+              raise SystemExit("The home version code is outside the supported range [1000001, 2100000000].")
+
+          version_name = f"{launcher_version}+home.{version_code}"
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env_file:
+              env_file.write(f"HOME_VERSION_CODE={version_code}\n")
+              env_file.write(f"HOME_VERSION_NAME={version_name}\n")
+
+          label_path = Path("app/src/full/res/values/livetv_app_name.xml")
+          label_text = label_path.read_text(encoding="utf-8")
+          if ">Nuvio Launcher<" not in label_text:
+              raise SystemExit("Expected '>Nuvio Launcher<' in app/src/full/res/values/livetv_app_name.xml.")
+          label_path.write_text(
+              label_text.replace(">Nuvio Launcher<", f">{os.environ['APP_LABEL']}<", 1),
+              encoding="utf-8",
+          )
+          PY
+
+      - name: Configure Home backend and Trakt
+        env:
+          NUVIO_BACKEND_URL: ${{ vars.NUVIO_BACKEND_URL }}
+          NUVIO_BACKEND_KEY: ${{ vars.NUVIO_BACKEND_KEY }}
+          TRAKT_CLIENT_ID: ${{ vars.TRAKT_CLIENT_ID }}
+        run: |
+          set -euo pipefail
+          umask 077
+          : "${NUVIO_BACKEND_URL:?Set NUVIO_BACKEND_URL in the build environment}"
+          : "${NUVIO_BACKEND_KEY:?Set NUVIO_BACKEND_KEY in the build environment}"
+          : "${TRAKT_CLIENT_ID:?Set TRAKT_CLIENT_ID in the build environment}"
+          BACKEND="${NUVIO_BACKEND_URL%/}"
+          case "$BACKEND" in
+            https://*) ;;
+            *)
+              echo "NUVIO_BACKEND_URL must use https://" >&2
+              exit 1
+              ;;
+          esac
+          {
+            printf 'NUVIO_SUPABASE_URL=%s\n' "$BACKEND"
+            printf 'NUVIO_SUPABASE_ANON_KEY=%s\n' "$NUVIO_BACKEND_KEY"
+            printf 'TV_LOGIN_WEB_BASE_URL=%s/tv-login\n' "$BACKEND"
+            printf 'DEVICE_LOGIN_WEB_BASE_URL=%s/link\n' "$BACKEND"
+            printf 'AVATAR_PUBLIC_BASE_URL=%s/storage/v1/object/public/avatars\n' "$BACKEND"
+            printf 'TRAKT_CLIENT_ID=%s\n' "$TRAKT_CLIENT_ID"
+            printf 'INTRODB_API_URL=https://api.introdb.app/\n'
+            printf 'DOVI_NATIVE_ENABLED=true\nDOVI_EXTRACTOR_HOOK_READY=true\nDOVI_ENABLE_REAL_LINK=true\nDOVI_LIBDOVI_PREBUILT_ROOT=DV7/libdovi\n'
+          } >> local.properties
+          cp local.properties local.dev.properties
+
+      - name: Give the build headroom
+        run: |
+          free -h
+          sudo fallocate -l 8G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile
+          free -h
+
+      - name: Build ARMv7 FireTV APK
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          chmod +x gradlew
+          build() {
+            ./gradlew --console=plain "$@" --stacktrace --no-daemon --no-build-cache --no-configuration-cache \
+              -Dorg.gradle.jvmargs="-Xmx11g -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8" \
+              -Pkotlin.compiler.execution.strategy=in-process \
+              -PdevAbi=armeabi-v7a \
+              -PlivetvAppId="$APPLICATION_ID" \
+              -PlivetvVersionCode="$HOME_VERSION_CODE" \
+              -PlivetvVersionName="$HOME_VERSION_NAME"
+          }
+          build --max-workers=2 :app:transformFullReleaseClassesWithAsm :app:mergeFullReleaseJavaResource :app:lintVitalFullRelease
+          build --max-workers=1 :app:assembleFullRelease
+
+      - name: Verify APK package, ABI, version, and temporary signature
+        run: |
+          set -euo pipefail
+          output=app/build/outputs/apk/full/release
+          mapfile -t apks < <(find "$output" -maxdepth 1 -name '*.apk' -type f)
+          test "${#apks[@]}" -eq 1
+          fire_tv="${apks[0]}"
+          test -f "$fire_tv"
+
+          abis=$(unzip -Z1 "$fire_tv" | awk -F/ '$1 == "lib" && /\.so$/ { print $2 }' | sort -u)
+          test "$abis" = "armeabi-v7a"
+
+          scripts/check-apk-size.sh "$fire_tv"
+
+          apkanalyzer="$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer"
+          apksigner="$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -1)"
+
+          actual_id=$("$apkanalyzer" manifest application-id "$fire_tv")
+          actual_code=$("$apkanalyzer" manifest version-code "$fire_tv")
+          actual_version=$("$apkanalyzer" manifest version-name "$fire_tv")
+          printf '%s: %s, %s (%s)\n' "$(basename "$fire_tv")" "$actual_id" "$actual_version" "$actual_code"
+          test "$actual_id" = "$APPLICATION_ID"
+          test "$actual_code" = "$HOME_VERSION_CODE"
+          test "$actual_version" = "$HOME_VERSION_NAME"
+
+          certificates=$("$apksigner" verify --print-certs "$fire_tv")
+          signer_digests=$(printf '%s\n' "$certificates" | awk '/certificate SHA-256 digest:/ { print tolower($NF) }' | sort -u)
+          [[ "$signer_digests" =~ ^[0-9a-f]{64}$ ]]
+          test "$signer_digests" != 7f0c4a1265b10f1a8500cd7bd6c89e3ce259398b93c4e125c05cdd2ccf015bc0
+
+          printf 'TEMPORARY_SIGNER_SHA256=%s\n' "$signer_digests" >> "$GITHUB_ENV"
+          cp "$fire_tv" "$RUNNER_TEMP/Nuvio-Home-Launcher-armv7.apk"
+
+      - name: Encrypt the APK and release metadata for local signing
+        env:
+          TV_ARTIFACT_RECIPIENT: ${{ vars.TV_ARTIFACT_RECIPIENT }}
+        run: |
+          set -euo pipefail
+          : "${TV_ARTIFACT_RECIPIENT:?Set the public age recipient in the build environment}"
+          cd "$RUNNER_TEMP"
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+
+          apk = Path("Nuvio-Home-Launcher-armv7.apk")
+          with apk.open("rb") as stream:
+              meta = {"size": apk.stat().st_size, "sha256": hashlib.file_digest(stream, "sha256").hexdigest()}
+
+          release = {
+              "versionName": os.environ["HOME_VERSION_NAME"],
+              "versionCode": int(os.environ["HOME_VERSION_CODE"]),
+              **meta,
+              "armv7": meta,
+              "applicationId": os.environ["APPLICATION_ID"],
+              "signerSha256": os.environ["TEMPORARY_SIGNER_SHA256"],
+              "requiresLocalSigning": True,
+              "sourceSha": os.environ["GITHUB_SHA"],
+              "runId": os.environ["GITHUB_RUN_ID"],
+          }
+          Path("release.json").write_text(json.dumps(release, indent=2) + "\n", encoding="utf-8")
+          PY
+          curl --fail --silent --show-error --location -o age.tar.gz \
+            https://github.com/FiloSottile/age/releases/download/v1.4.0/age-v1.4.0-linux-amd64.tar.gz
+          printf '%s  %s\n' 63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd age.tar.gz | sha256sum -c -
+          tar -xzf age.tar.gz age/age
+          tar -cf - release.json Nuvio-Home-Launcher-armv7.apk | ./age/age -r "$TV_ARTIFACT_RECIPIENT" -o Nuvio-Home-Launcher-armv7.tar.age
+          test -s Nuvio-Home-Launcher-armv7.tar.age
+
+      - name: Upload encrypted APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Nuvio-Home-Launcher-armv7-encrypted
+          path: ${{ runner.temp }}/Nuvio-Home-Launcher-armv7.tar.age
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14

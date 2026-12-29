@@ -7,7 +7,10 @@ import kotlinx.serialization.json.JsonObject
 import android.content.Context
 import android.os.SystemClock
 import androidx.annotation.StringRes
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import com.nuvio.tv.R
 import com.nuvio.tv.core.util.withAppLocale
 import com.nuvio.tv.livetv.data.LiveTvPreferences
@@ -542,7 +545,7 @@ class LiveTvCloudSync @Inject constructor(
                     val remote = checkNotNull(home).savedCopyForOwner(uid) { requireAccount(uid) }
                     val prompt = when {
                         remote != null -> CloudPrompt.Choose
-                        homeSourceView(homeRawSources()).length() > 0 -> CloudPrompt.BackUp
+                        homeSyncView(homeRawSyncData()).length() > 0 -> CloudPrompt.BackUp
                         else -> null
                     }
                     synchronized(this) {
@@ -610,7 +613,8 @@ class LiveTvCloudSync @Inject constructor(
     private suspend fun syncIfChanged() {
         // Another copy or restore kept the settings busy: the next change or the regular check picks this up.
         val hash = try {
-            sha(if (homeBuild) homeSourceView(homeRawSources()).toString() else localView().toString())
+            sha(if (homeBuild) homeSyncView(homeRawSyncData(), excluded = disabledHomePreferences()).toString()
+                else localView().toString())
         } catch (_: com.nuvio.tv.settings.sharing.SettingsBusyException) { return }
         if (hash == store.getString(KEY_LOCAL_HASH, null) && SharingPolicy.current.switches.values.none { it.startsWith("L") }) return
         mutex.withLock {
@@ -892,13 +896,14 @@ class LiveTvCloudSync @Inject constructor(
     }
 
     /** Reuse Launcher's IPTV source merger against the latest Home revision. */
-    private suspend fun reconcileHome(
+    internal suspend fun reconcileHome(
         uid: String,
         enable: Boolean = false,
         useSaved: Boolean = false,
         generation: Long = homeSyncGeneration
     ): String {
         val transport = checkNotNull(home)
+        val disabled = disabledHomePreferences()
         val checkEnabled = {
             requireAccount(uid)
             check(generation == homeSyncGeneration && (enable || isEnabled(uid)))
@@ -906,6 +911,7 @@ class LiveTvCloudSync @Inject constructor(
         val checkCurrent = {
             checkEnabled()
             check(!parts.isOff(SyncPart.LOGINS))
+            check(disabled == disabledHomePreferences())
         }
         if (parts.isOff(SyncPart.LOGINS)) {
             synchronized(this) {
@@ -914,52 +920,78 @@ class LiveTvCloudSync @Inject constructor(
             }
             return text(R.string.iptv_status_sync_up_to_date)
         }
+        // The unsuffixed settings belong to the permanent primary slot. Wait for profile
+        // initialization; secondary and matched-slot settings stay outside the projection.
+        prefs.activeProfileReady.first { it }
+        var retryBase: JSONObject? = null
         repeat(3) {
             checkCurrent()
-            val localRaw = homeRawSources()
-            val local = homeSourceView(localRaw)
+            val localRaw = homeRawSyncData()
             val remote = transport.savedCopyForOwner(uid, checkCurrent)
             if (useSaved && remote == null) return text(R.string.iptv_status_sync_saved_unreachable)
             val rawRemote = remote?.data ?: JSONObject()
-            val base = if (remote != null) readBase(uid) else null
-            val remoteView = homeSourceView(rawRemote, normalize = false)
+            val opaque = homePreferenceWireKeys.filterTo(mutableSetOf()) { key ->
+                rawRemote.has(key) && homePreferenceEntry(rawRemote, key) == null
+            }
+            val local = homeSyncView(localRaw, excluded = disabled + opaque)
+            val base = if (remote != null) (retryBase ?: readBase(uid))?.let { saved ->
+                JSONObject(saved.toString()).apply {
+                    (disabled + opaque).forEach { remove(it) }
+                }
+            } else null
+            val remoteView = CloudSpotTags.toLocal(homeSyncView(rawRemote, normalize = false, excluded = disabled))
             val removed = prefs.removedSourceIds().filterTo(mutableSetOf()) { id ->
                 homeSourceKeys.any { key -> homeRows(base, key).any { it.optString("id") == id } }
             }
-            val merged = if (useSaved) remoteView else drive.merge(base, local, remoteView, false, removed)
-            val outgoing = homeOverlay(rawRemote, merged)
+            val merged = if (useSaved) remoteView else mergeHome(base, local, remoteView, removed, retryBase != null)
+            val outgoing = homeOverlay(rawRemote, CloudSpotTags.toCloud(merged), excluded = disabled)
             if (!useSaved && outgoing.toString() != rawRemote.toString()) {
-                if (homeRawSources().toString() != localRaw.toString()) return@repeat
+                if (homeRawSyncData().toString() != localRaw.toString()) return@repeat
                 when (val result = transport.saveCopyForOwner(uid, remote?.version, outgoing, checkCurrent)) {
                     DriveSave.CONFLICT -> return@repeat
                     DriveSave.TOO_BIG -> return putText(result)
-                    DriveSave.SAVED -> Unit
+                    DriveSave.SAVED -> retryBase = local
                 }
             }
 
-            // Only source keys are changed locally. Compare in the DataStore transaction so a
-            // local playlist edit made during GET/PUT is not overwritten by this round.
-            val localAfter = homeOverlay(localRaw, outgoing, local = true)
+            // Only Home sync keys are changed locally. Compare in the DataStore transaction so a
+            // local edit made during GET/PUT is not overwritten by this round.
+            val localAfter = homeOverlay(localRaw, CloudSpotTags.toLocal(outgoing), local = true, excluded = disabled)
             val changed = localAfter.toString() != localRaw.toString()
+            var stale = false
             prefs.sourceMutations.withLock {
                 prefs.rawStore.edit { values ->
                     checkCurrent()
-                    check(homeRawSources(values).toString() == localRaw.toString()) { "Local IPTV sources changed during sync" }
+                    if (homeRawSyncData(values).toString() != localRaw.toString()) {
+                        stale = true
+                        return@edit
+                    }
                     if (changed) {
                         localAfter.optJSONObject("playlists")?.let { values[LiveTvPreferences.Keys.playlists] = it.getString("v") }
                         localAfter.optJSONObject("epg_sources")?.let { values[LiveTvPreferences.Keys.epgs] = it.getString("v") }
+                        homePreferenceWireKeys.forEach { key ->
+                            val before = homePreferenceEntry(localRaw, key)
+                            val after = homePreferenceEntry(localAfter, key)
+                            if (before?.toString() == after?.toString()) return@forEach
+                            if (after == null) {
+                                removeHomePreference(values, key)
+                            } else {
+                                writeHomePreference(values, key, after)
+                            }
+                        }
                     }
                 }
             }
+            if (stale) return@repeat
             checkCurrent()
-            val accepted = homeSourceView(localAfter)
+            val accepted = homeSyncView(localAfter, excluded = disabled + opaque)
             store.edit().remove(KEY_BASE_USER).apply()
             val stored = runCatching {
                 baseFile().writeText(com.nuvio.vpn.android.VpnBackup.sealCache(accepted.toString()))
             }.isSuccess
             store.edit().also {
                 if (stored) it.putString(KEY_BASE_USER, uid).putString("home_base_origin", transport.origin)
-            }.putString(KEY_LOCAL_HASH, sha(accepted.toString()))
+            }.putString(KEY_LOCAL_HASH, sha(homeSyncView(localAfter, excluded = disabled).toString()))
                 .putLong(KEY_LAST_SYNC, System.currentTimeMillis()).apply()
             prefs.forgetRemovedSources(removed)
             synchronized(this) {
@@ -978,20 +1010,51 @@ class LiveTvCloudSync @Inject constructor(
         return text(R.string.iptv_status_sync_conflict)
     }
 
-    private suspend fun homeRawSources() = homeRawSources(prefs.rawStore.data.first())
-
-    private fun homeRawSources(values: androidx.datastore.preferences.core.Preferences) = JSONObject().apply {
-        listOf(LiveTvPreferences.Keys.playlists, LiveTvPreferences.Keys.epgs).forEach { key ->
-            values[key]?.let { put(key.name, JSONObject().put("t", "str").put("v", it)) }
+    private fun mergeHome(
+        base: JSONObject?, local: JSONObject, remote: JSONObject, removed: Set<String>, retryingLocalEdit: Boolean
+    ): JSONObject {
+        // A source-only or partial baseline has never observed its missing settings.
+        // First-merge those settings with the saved order favored and local-only keys retained.
+        val known = homeSourceKeys.toSet() + homePreferenceWireKeys.filter { retryingLocalEdit || base?.has(it) == true }
+        fun pick(data: JSONObject, include: (String) -> Boolean) = JSONObject().apply {
+            data.keys().forEach { if (include(it)) put(it, data.get(it)) }
+        }
+        val tracked = drive.merge(base?.let { pick(it, known::contains) },
+            pick(local, known::contains), pick(remote, known::contains), false, removed)
+        val untracked = drive.merge(null, pick(local) { it !in known }, pick(remote) { it !in known }, false, emptySet())
+        return tracked.apply {
+            for (key in homePreferenceWireKeys) {
+                if (key in known) continue
+                (untracked.optJSONObject(key) ?: local.optJSONObject(key))?.let { put(key, it) }
+            }
         }
     }
 
-    private fun homeSourceView(data: JSONObject, normalize: Boolean = true) = JSONObject().apply {
+    private suspend fun homeRawSyncData() = homeRawSyncData(prefs.rawStore.data.first())
+
+    private fun homeRawSyncData(values: androidx.datastore.preferences.core.Preferences) = JSONObject().apply {
+        values.asMap().forEach { (key, value) ->
+            val name = key.name
+            when {
+                name in homeSourceKeys && value is String -> put(name, JSONObject().put("t", "str").put("v", value))
+                else -> encodeHomePreference(name, value)?.let { put(name, it) }
+            }
+        }
+    }
+
+    private fun disabledHomePreferences(): Set<String> = homePreferenceWireKeys.filterTo(mutableSetOf()) { key ->
+        SyncParts.partOf(key)?.let(parts::isOff) == true
+    }
+
+    private fun homeSyncView(data: JSONObject, normalize: Boolean = true, excluded: Set<String> = emptySet()) = JSONObject().apply {
         for (key in homeSourceKeys) {
             if (!data.has(key)) continue
             val rows = JSONArray(homeRows(data, key).filter(::isHomeSharedSource))
             val raw = rows.toString()
             put(key, JSONObject().put("t", "str").put("v", if (normalize) prefs.syncString(key, raw) else raw))
+        }
+        for (key in homePreferenceWireKeys) {
+            if (key !in excluded) homePreferenceEntry(data, key)?.let { put(key, it) }
         }
     }
 
@@ -1020,11 +1083,82 @@ class LiveTvCloudSync @Inject constructor(
 
 
 // The Home row contains settings belonging to all clients. Replace only the two shared source
-// lists, and retain private, provider-specific and unrecognized rows and all other keys.
+// lists and synced Live TV favorites/ordering keys, and retain private, provider-specific and
+// unrecognized rows and all other keys.
 private val homeSourceKeys = listOf("playlists", "epg_sources")
+private val homePreferenceStrKeys = setOf(
+    "favorites", "custom_groups", "channel_copies", "channel_order", "group_order",
+    "group_sort", "channel_sort", "vod_group_order"
+)
+private val homePreferenceSetKeys = setOf(
+    "favorite_groups", "hidden_channels", "hidden_groups", "hidden_playlists",
+    "own_order_lists", "vod_hidden_categories"
+)
+private val homePreferenceBoolKeys = setOf("show_favorites_group")
+private val homePreferenceWireKeys = homePreferenceStrKeys + homePreferenceSetKeys + homePreferenceBoolKeys
 private val localSourceFields = listOf(
     "lastUpdatedMs", "lastError", "channelCount", "programCount", "serverTimezone", "catchupNoHlsSince", "fallbackUserAgent"
 )
+
+private fun homePreferenceWireType(key: String): String? = when (key) {
+    in homePreferenceStrKeys -> "str"
+    in homePreferenceSetKeys -> "s"
+    in homePreferenceBoolKeys -> "b"
+    else -> null
+}
+
+private fun encodeHomePreference(name: String, value: Any): JSONObject? {
+    return when {
+        name in homePreferenceStrKeys && value is String -> JSONObject().put("t", "str").put("v", value)
+        name in homePreferenceSetKeys && value is Set<*> && value.all { it is String } ->
+            JSONObject().put("t", "s").put("v", JSONArray(value.filterIsInstance<String>().sorted()))
+        name in homePreferenceBoolKeys && value is Boolean -> JSONObject().put("t", "b").put("v", value)
+        else -> null
+    }
+}
+
+private fun homePreferenceEntry(data: JSONObject, key: String): JSONObject? {
+    val type = homePreferenceWireType(key) ?: return null
+    val entry = data.optJSONObject(key) ?: return null
+    if (entry.optString("t") != type) return null
+    val value = entry.opt("v")
+    val canonical = when (type) {
+        "str" -> value as? String
+        "b" -> value as? Boolean
+        "s" -> (value as? JSONArray)?.let { array ->
+            val items = (0 until array.length()).map { array.opt(it) as? String ?: return null }
+            JSONArray(items.sorted())
+        }
+        else -> null
+    } ?: return null
+    return JSONObject().put("t", type).put("v", canonical)
+}
+
+private fun writeHomePreference(
+    values: androidx.datastore.preferences.core.MutablePreferences,
+    key: String,
+    entry: JSONObject
+) {
+    when (homePreferenceWireType(key)) {
+        "str" -> values[stringPreferencesKey(key)] = entry.getString("v")
+        "s" -> {
+            val arr = entry.getJSONArray("v")
+            values[stringSetPreferencesKey(key)] = (0 until arr.length()).map { arr.getString(it) }.toSet()
+        }
+        "b" -> values[booleanPreferencesKey(key)] = entry.getBoolean("v")
+    }
+}
+
+private fun removeHomePreference(
+    values: androidx.datastore.preferences.core.MutablePreferences,
+    key: String
+) {
+    when (homePreferenceWireType(key)) {
+        "str" -> values.remove(stringPreferencesKey(key))
+        "s" -> values.remove(stringSetPreferencesKey(key))
+        "b" -> values.remove(booleanPreferencesKey(key))
+    }
+}
 
 private fun homeRows(data: JSONObject?, key: String): List<JSONObject> {
     val value = data?.optJSONObject(key) ?: return emptyList()
@@ -1044,7 +1178,7 @@ private fun isHomeSharedSource(row: JSONObject): Boolean {
         !row.optString("providerKind").equals("stalker", ignoreCase = true)
 }
 
-internal fun homeOverlay(raw: JSONObject, merged: JSONObject, local: Boolean = false): JSONObject =
+internal fun homeOverlay(raw: JSONObject, merged: JSONObject, local: Boolean = false, excluded: Set<String> = emptySet()): JSONObject =
     JSONObject(raw.toString()).apply {
         for (key in homeSourceKeys) {
             if (!merged.has(key)) continue
@@ -1070,5 +1204,16 @@ internal fun homeOverlay(raw: JSONObject, merged: JSONObject, local: Boolean = f
             ) continue
             val entry = raw.optJSONObject(key)?.let { JSONObject(it.toString()) } ?: JSONObject().put("t", "str")
             put(key, entry.put("v", JSONArray(result).toString()))
+        }
+        for (key in homePreferenceWireKeys) {
+            if (key in excluded) continue
+            val before = homePreferenceEntry(raw, key)
+            if (raw.has(key) && before == null) continue
+            val after = homePreferenceEntry(merged, key)
+            if (merged.has(key) && after == null) continue
+            if (before?.toString() == after?.toString()) continue
+            if (after == null) remove(key)
+            else put(key, (raw.optJSONObject(key)?.let { JSONObject(it.toString()) } ?: after)
+                .put("v", after.get("v")))
         }
     }

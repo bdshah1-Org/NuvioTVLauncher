@@ -6,6 +6,9 @@ import android.os.SystemClock
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import dagger.Lazy
 import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
@@ -16,6 +19,7 @@ import com.nuvio.tv.core.party.ActiveParty
 import com.nuvio.tv.core.party.PartyRepository
 import com.nuvio.tv.ui.navigation.Screen
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 
 /** Lets [LauncherHost] reach the Button Mapper without `MainActivity` needing an `@Inject` field for it. */
 @EntryPoint
@@ -93,6 +97,8 @@ class LauncherHost(
     var handlesHomeKey = false
         private set
 
+    internal val handlesHomeKeyFlow = MutableStateFlow(false)
+
     /** One-time offer of the native Home role after an update; the result is re-checked, never trusted. */
     private val homeRoleOfferLauncher = activity.registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -112,6 +118,13 @@ class LauncherHost(
             captureAppsRequest(intent)
         }
         refreshHomeRole()
+        activity.lifecycleScope.launch {
+            activity.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                LauncherAccessibilityService.isOperational.collect {
+                    refreshHomeRole()
+                }
+            }
+        }
     }
 
     fun onResume() {
@@ -154,9 +167,11 @@ class LauncherHost(
         if (!hasFocus) builtMapper()?.cancelPendingGestures() else WakeFocusRescue.check(WakeFocusRescue.AFTER_WINDOW_FOCUS_MS)
     }
 
-    /** As the launcher, Back never leaves the app and there is no "press back again to exit" prompt. */
-    @Suppress("FunctionOnlyReturningConstant")
-    fun suppressAppExit(): Boolean = true
+    /**
+     * While this app is the device's launcher (default Home or operational Home override),
+     * Back never leaves the app and there is no "press back again to exit" prompt.
+     */
+    fun suppressAppExit(): Boolean = handlesHomeKey
 
     private fun detachMapper() {
         builtMapper()?.let {
@@ -352,7 +367,9 @@ class LauncherHost(
     }
 
     private fun refreshHomeRole() {
-        handlesHomeKey = runCatching { LauncherSetup.handlesHome(activity) }.getOrDefault(false)
+        val handles = runCatching { LauncherSetup.handlesHome(activity) }.getOrDefault(false)
+        handlesHomeKey = handles
+        handlesHomeKeyFlow.value = handles
         HomeKeeper.note(activity)
     }
 

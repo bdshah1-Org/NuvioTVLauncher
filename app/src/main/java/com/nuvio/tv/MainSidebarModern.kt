@@ -118,6 +118,7 @@ internal fun ModernSidebarScaffold(
     showProfileSelector: Boolean,
     onNavigate: (String) -> Unit,
     onExitApp: () -> Unit,
+    onExplicitExitApp: () -> Unit = onExitApp,
     launcherMode: () -> Boolean = { false },
     onToggleLiveTvGroup: () -> Unit = {},
     onSidebarExpandedChange: (Boolean) -> Unit = {}
@@ -567,6 +568,13 @@ internal fun ModernSidebarScaffold(
                         drawerItemFocusRequesters = drawerItemFocusRequesters,
                         onDrawerItemFocused = { focusedDrawerIndexState.intValue = it },
                         onDrawerItemClick = click@{ targetRoute ->
+                            if (targetRoute == EXIT_APP_ROUTE) {
+                                pendingSidebarFocusRequest = false
+                                isSidebarExpanded = false
+                                sidebarCollapsePending = false
+                                onExplicitExitApp()
+                                return@click
+                            }
                             // An app shortcut opens the app; the menu closes behind it.
                             drawerItems.firstOrNull { it.route == targetRoute }?.appPackage?.let {
                                 pendingSidebarFocusRequest = false

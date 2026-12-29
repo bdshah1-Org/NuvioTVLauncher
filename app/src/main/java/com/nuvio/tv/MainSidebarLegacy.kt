@@ -104,6 +104,7 @@ internal fun LegacySidebarScaffold(
     hideBuiltInHeaders: Boolean,
     onNavigate: (String) -> Unit,
     onExitApp: () -> Unit,
+    onExplicitExitApp: () -> Unit = onExitApp,
     launcherMode: () -> Boolean = { false },
     onToggleLiveTvGroup: () -> Unit = {},
     onSidebarExpandedChange: (Boolean) -> Unit = {}
@@ -324,6 +325,11 @@ internal fun LegacySidebarScaffold(
                                     launcherItem = item,
                                     onClick = {
                                         keyboardController?.hide()
+                                        if (item.route == EXIT_APP_ROUTE) {
+                                            drawerState.setValue(DrawerValue.Closed)
+                                            onExplicitExitApp()
+                                            return@LegacySidebarButton
+                                        }
                                         // An app shortcut opens the app; the menu closes behind it.
                                         item.appPackage?.let {
                                             drawerState.setValue(DrawerValue.Closed)

@@ -10,6 +10,7 @@ import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Apps
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.drawable.ColorDrawable
 import android.os.Bundle
 import android.util.Log
@@ -24,6 +25,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.LibraryMusic
@@ -237,6 +239,9 @@ internal const val APP_SHORTCUT_ROUTE_PREFIX = "launcher_app:"
 
 /** The menu entry that holds Guide, On Demand and Recordings. */
 internal const val LIVE_TV_GROUP_ROUTE = "livetv_menu_group"
+
+/** Side-menu action that exits back to the device's default launcher when Nuvio is not Home. */
+internal const val EXIT_APP_ROUTE = "launcher_exit_app"
 
 private data class MainUiPrefs(
     val theme: AppTheme = AppTheme.WHITE,
@@ -1283,6 +1288,7 @@ open class MainActivity : ComponentActivity() {
                     val strNavMusic = stringResource(R.string.music_nav_label)
                     val strNavCalendar = stringResource(R.string.nav_calendar)
                     val strNavSettings = stringResource(R.string.nav_settings)
+                    val strNavExit = stringResource(R.string.still_watching_exit)
                     val strNavDownloads = stringResource(R.string.iptv_od_downloads)
                     val strNavApps = stringResource(R.string.apps_title)
                     val strNavLive = com.nuvio.tv.launcher.liveMenuNames()
@@ -1356,6 +1362,16 @@ open class MainActivity : ComponentActivity() {
                             )
                         }
                     }
+                    val handlesHomeKey by launcher.handlesHomeKeyFlow.collectAsState()
+                    val sidebarDrawerItems = remember(drawerItems, handlesHomeKey, strNavExit) {
+                        if (handlesHomeKey) drawerItems
+                        else drawerItems + DrawerItem(
+                            route = EXIT_APP_ROUTE,
+                            label = strNavExit,
+                            icon = Icons.AutoMirrored.Filled.ExitToApp,
+                            pinnedBottom = true
+                        )
+                    }
                     // Recordings belongs to Live TV in the menu, and Discover to Search while it has no entry of its own.
                     val menuRoute = if (currentRoute == Screen.Recordings.route && (recordingsFromGuide || !recordingsInSidebar)) Screen.LiveTv.route
                     else if (currentRoute !in DISCOVER_PAGES) currentRoute
@@ -1373,18 +1389,43 @@ open class MainActivity : ComponentActivity() {
                             backPressedOnce = false
                         }
                     }
+                    val closeApp: () -> Unit = {
+                        finishAffinity()
+                        finishAndRemoveTask()
+                        // Full exit can close the UI, but the DVR shares this process.
+                        if (confirmExitEnabled && LiveTvRecordingService.canTerminateOnExit()) {
+                            android.os.Process.killProcess(android.os.Process.myPid())
+                        }
+                    }
                     val handleExitApp: () -> Unit = {
                         if (!confirmExitEnabled || backPressedOnce) {
-                            finishAffinity()
-                            finishAndRemoveTask()
-                            // Full exit can close the UI, but the DVR shares this process.
-                            if (confirmExitEnabled && LiveTvRecordingService.canTerminateOnExit()) {
-                                android.os.Process.killProcess(android.os.Process.myPid())
-                            }
+                            closeApp()
                         } else {
                             backPressedOnce = true
                             Toast.makeText(this@MainActivity, getString(R.string.confirm_exit_toast), Toast.LENGTH_SHORT).show()
                         }
+                    }
+                    val handleExplicitExitApp: () -> Unit = {
+                        val homeIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+                        val homePackage = runCatching {
+                            packageManager.resolveActivity(homeIntent, PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo?.packageName
+                        }.getOrNull()
+                        val homeCandidates = runCatching {
+                            packageManager.queryIntentActivities(homeIntent, PackageManager.MATCH_DEFAULT_ONLY)
+                                .mapNotNull { it.activityInfo?.packageName }
+                                .toSet()
+                        }.getOrDefault(emptySet())
+                        if (homePackage != null && homePackage != packageName && homePackage in homeCandidates) {
+                            runCatching {
+                                startActivity(
+                                    Intent(Intent.ACTION_MAIN)
+                                        .addCategory(Intent.CATEGORY_HOME)
+                                        .setPackage(homePackage)
+                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                )
+                            }
+                        }
+                        closeApp()
                     }
 
                     val updateViewModel: UpdateViewModel = hiltViewModel(this@MainActivity)
@@ -1466,7 +1507,7 @@ open class MainActivity : ComponentActivity() {
                                         startDestination = startDestination,
                                         currentRoute = currentRoute,
                                         rootRoutes = rootRoutes,
-                                        drawerItems = drawerItems,
+                                        drawerItems = sidebarDrawerItems,
                                         selectedDrawerRoute = selectedDrawerRoute,
                                         selectedDrawerItem = selectedDrawerItem,
                                         sidebarCollapsed = sidebarCollapsed,
@@ -1478,7 +1519,8 @@ open class MainActivity : ComponentActivity() {
                                         showProfileSelector = profiles.size > 1,
                                         onNavigate = { optimisticRoute = it },
                                         onExitApp = handleExitApp,
-                                        launcherMode = { launcher.suppressAppExit() }, // Back never exits, so it works as the launcher even before Home is confirmed
+                                        onExplicitExitApp = handleExplicitExitApp,
+                                        launcherMode = { launcher.suppressAppExit() }, // Back only suppresses exit while Nuvio handles Home
                                         onToggleLiveTvGroup = { liveTvGroupOpen = !liveTvGroupOpen },
                                         onSidebarExpandedChange = { expanded ->
                                             sidebarOpenNow = expanded
@@ -1493,13 +1535,14 @@ open class MainActivity : ComponentActivity() {
                                         startDestination = startDestination,
                                         currentRoute = currentRoute,
                                         rootRoutes = rootRoutes,
-                                        drawerItems = drawerItems,
+                                        drawerItems = sidebarDrawerItems,
                                         selectedDrawerRoute = selectedDrawerRoute,
                                         sidebarCollapsed = sidebarCollapsed,
                                         hideBuiltInHeaders = false,
                                         onNavigate = { optimisticRoute = it },
                                         onExitApp = handleExitApp,
-                                        launcherMode = { launcher.suppressAppExit() }, // Back never exits, so it works as the launcher even before Home is confirmed
+                                        onExplicitExitApp = handleExplicitExitApp,
+                                        launcherMode = { launcher.suppressAppExit() }, // Back only suppresses exit while Nuvio handles Home
                                         onToggleLiveTvGroup = { liveTvGroupOpen = !liveTvGroupOpen },
                                         onSidebarExpandedChange = { expanded ->
                                             sidebarOpenNow = expanded

@@ -15,7 +15,7 @@ jobs:
   apk:
     if: github.event_name == 'workflow_dispatch' && github.repository == 'bdshah1-Org/NuvioTVLauncher' && github.ref == 'refs/heads/home-launcher'
     runs-on: ubuntu-latest
-    timeout-minutes: 75
+    timeout-minutes: 120
     environment: nuvio-home-launcher
     env:
       APPLICATION_ID: bid.shahus.nuviohome.launcher

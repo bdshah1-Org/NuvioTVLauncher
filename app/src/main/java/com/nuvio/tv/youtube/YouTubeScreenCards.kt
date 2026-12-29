@@ -236,15 +236,19 @@ internal fun ItemCard(
     }
 }
 
+/** Account vs. local watched percentage for a NuTube card, matching IPTV precedence. */
+internal fun cardWatchedPercent(context: android.content.Context, videoId: String?, accountPercent: Int): Int =
+    maxOf(accountPercent, YouTubeProgress.localPercent(context, videoId))
+
 /** On a card's picture: how far you got, and its length (or LIVE, or that it's a playlist) in the corner. */
 @Composable
 internal fun BoxScope.CardMarks(item: YtItem) {
     val context = LocalContext.current
-    // Where this device last left the video; the account's figure only when this device hasn't played it.
+    // What this device has played, or what your account says, whichever is further along.
     // Read again whenever a place is saved, so the bar moves after watching without reloading the page.
     val progressChanges by YouTubeProgress.changes.collectAsState()
     val watched = remember(item.videoId, item.percentWatched, progressChanges) {
-        YouTubeProgress.localPercentOrNull(context, item.videoId) ?: item.percentWatched
+        cardWatchedPercent(context, item.videoId, item.percentWatched)
     }
     // Started and not finished: how far you got, the same bar as Home's Continue Watching tiles (theme
     // colour, 3 dp, rounded, inset from the edges) instead of YouTube's red strip on the bottom edge.

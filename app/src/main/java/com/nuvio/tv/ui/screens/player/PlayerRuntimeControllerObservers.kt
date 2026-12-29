@@ -546,7 +546,15 @@ internal fun PlayerRuntimeController.observeSubtitleSettings() {
 private fun PlayerRuntimeController.recordingResumeProgress(): WatchProgress? {
     val nuTubeId = contentId?.removePrefix(com.nuvio.tv.youtube.YouTubeProgress.ID_PREFIX)
     val songAt = com.nuvio.tv.music.MusicVideoSession.startOf(nuTubeId) ?: com.nuvio.tv.youtube.NuTubeHandoff.startOf(nuTubeId)
-    val (pos, dur) = songAt?.let { it to 0L } ?: com.nuvio.tv.livetv.record.RecordingResume.load(context, contentId) ?: return null
+    val (pos, dur) = songAt?.let { it to 0L }
+        ?: if (com.nuvio.tv.youtube.YouTubeProgress.isYouTubeId(contentId)) {
+            com.nuvio.tv.youtube.YouTubeProgress.resumeMs(context, contentId)
+                .takeIf { it > 0L }
+                ?.let { it to 0L }
+        } else {
+            com.nuvio.tv.livetv.record.RecordingResume.load(context, contentId)
+        }
+        ?: return null
     return WatchProgress(
         contentId = contentId ?: return null,
         contentType = com.nuvio.tv.livetv.record.RecordingResume.CONTENT_TYPE,

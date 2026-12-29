@@ -122,6 +122,44 @@ object YouTubeProgress {
         }
     }
 
+    internal fun seed(
+        context: Context,
+        videoId: String,
+        positionMs: Long,
+        durationMs: Long,
+        title: String? = null,
+        channel: String? = null,
+        poster: String? = null,
+    ) {
+        val id = videoId.removePrefix(ID_PREFIX).takeIf { it.isNotBlank() } ?: return
+        if (positionMs <= 0L || durationMs <= 0L) return
+        val app = context.applicationContext
+        val profile = ActiveProfile.id
+        val existing = parse(id, prefs(app, profile).getString(id, null))
+        if (existing == null || positionMs > existing.positionMs) {
+            store(app, id, positionMs, durationMs, title, channel, poster, profile)
+        }
+    }
+
+    internal fun resumeMs(context: Context, contentIdOrVideoId: String?): Long {
+        val videoId = contentIdOrVideoId?.removePrefix(ID_PREFIX)?.takeIf { it.isNotBlank() } ?: return 0L
+        return parse(videoId, prefs(context).getString(videoId, null))
+            ?.takeUnless { it.isFinished }
+            ?.positionMs
+            ?: 0L
+    }
+
+    internal fun clearVideo(context: Context, contentIdOrVideoId: String?) {
+        val videoId = contentIdOrVideoId?.removePrefix(ID_PREFIX)?.takeIf { it.isNotBlank() } ?: return
+        runCatching {
+            val prefs = prefs(context)
+            if (prefs.contains(videoId)) {
+                prefs.edit().remove(videoId).apply()
+                _changes.value = _changes.value + 1
+            }
+        }.onFailure { Log.w(TAG, "couldn't clear $videoId locally", it) }
+    }
+
     private fun store(
         context: Context,
         videoId: String,

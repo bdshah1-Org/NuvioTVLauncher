@@ -106,8 +106,6 @@ internal fun PlayerRuntimeController.saveWatchProgressInternal(
     if (isPlayingDiscExtra()) return
     // A recording keeps its own place (kept out of Continue Watching and history).
     if (com.nuvio.tv.livetv.record.RecordingResume.isRecording(contentType)) {
-        if (position >= 1000) com.nuvio.tv.livetv.record.RecordingResume.save(context, contentId, position, duration)
-        // Also keep the bar on the card, and tell YouTube when signed in.
         if (com.nuvio.tv.youtube.YouTubeProgress.isYouTubeId(contentId)) {
             com.nuvio.tv.youtube.YouTubeProgress.record(
                 context = context,
@@ -117,6 +115,8 @@ internal fun PlayerRuntimeController.saveWatchProgressInternal(
                 title = contentName ?: title,
                 poster = poster,
             )
+        } else if (position >= 1000) {
+            com.nuvio.tv.livetv.record.RecordingResume.save(context, contentId, position, duration)
         }
         return
     }

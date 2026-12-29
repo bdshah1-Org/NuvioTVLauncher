@@ -58,9 +58,9 @@ fun YouTubeViewModel.playById(
     // A video is already loading: this click is the same request, so ignore it.
     if (!YouTubePlayGate.begin(contentId)) return
     if (durationMs > 0 && !startFromBeginning && positionMs > 0) {
-        com.nuvio.tv.livetv.record.RecordingResume.save(context, contentId, positionMs, durationMs)
-    } else if (startFromBeginning && durationMs > 0) {
-        com.nuvio.tv.livetv.record.RecordingResume.save(context, contentId, 0L, durationMs)
+        YouTubeProgress.seed(context, videoId, positionMs, durationMs, title = title, poster = thumbnail)
+    } else if (startFromBeginning) {
+        YouTubeProgress.clearVideo(context, videoId)
     }
     val lookup = lookupById(videoId, title, thumbnail)
     NuTubeStart.hand(videoId, lookup)
@@ -234,10 +234,20 @@ internal fun YouTubeViewModel.upNext(currentVideoId: String): YtItem? {
 internal fun YouTubeViewModel.seedResume(item: YtItem) {
     val id = item.videoId ?: return
     val durationMs = item.source.durationMs
-    if (item.isLive || durationMs <= 0 || item.percentWatched !in 3..94) return
-    val contentId = YouTubeProgress.ID_PREFIX + id
-    if (com.nuvio.tv.livetv.record.RecordingResume.load(context, contentId) != null) return
-    com.nuvio.tv.livetv.record.RecordingResume.save(context, contentId, durationMs * item.percentWatched / 100, durationMs)
+    if (item.isLive || durationMs <= 0 || item.percentWatched < 3) return
+    if (item.percentWatched >= 95) {
+        YouTubeProgress.clearVideo(context, id)
+        return
+    }
+    YouTubeProgress.seed(
+        context = context,
+        videoId = id,
+        positionMs = durationMs * item.percentWatched / 100,
+        durationMs = durationMs,
+        title = item.title,
+        channel = item.author,
+        poster = item.thumbnail,
+    )
 }
 /**
  * Opens [item] in the player at once, as SmartTube does, while its stream is looked up ([NuTubeStart]). Channels and

@@ -226,7 +226,6 @@ object NuTubeBackground {
 
     private fun save(context: Context, s: Snapshot, positionMs: Long, durationMs: Long) {
         val contentId = YouTubeProgress.ID_PREFIX + s.videoId
-        com.nuvio.tv.livetv.record.RecordingResume.save(context, contentId, positionMs, durationMs)
         YouTubeProgress.record(context, contentId, positionMs, durationMs, s.title, s.channel, s.poster)
     }
 

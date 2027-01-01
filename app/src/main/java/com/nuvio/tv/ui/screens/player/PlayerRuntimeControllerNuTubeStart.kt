@@ -31,7 +31,8 @@ internal fun PlayerRuntimeController.startNuTubePlayback(videoId: String) {
         preparePlaybackBeforeStart(
             url = playable.url,
             headers = playable.headers,
-            loadSavedProgress = !navigationArgs.startFromBeginning
+            loadSavedProgress = !navigationArgs.startFromBeginning,
+            resolvedYouTubeLive = playable.isLive
         )
     }
 }

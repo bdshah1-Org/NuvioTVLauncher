@@ -10,7 +10,8 @@ import com.nuvio.tv.data.local.toTrackPreference
 internal fun PlayerRuntimeController.preparePlaybackBeforeStart(
     url: String,
     headers: Map<String, String>,
-    loadSavedProgress: Boolean
+    loadSavedProgress: Boolean,
+    resolvedYouTubeLive: Boolean = false
 ) {
     val playbackRequest = PlayerMediaSourceFactory.normalizePlaybackRequest(url, headers)
     val playbackUrl = playbackRequest.url
@@ -94,9 +95,15 @@ internal fun PlayerRuntimeController.preparePlaybackBeforeStart(
                     "subtitle=${persistedTrackPreference?.subtitle?.javaClass?.simpleName ?: "none"}"
             )
         }
-        contentId?.takeIf { it.isNotBlank() }?.let { id ->
-            trackPreferenceDataStore.loadPlaybackSpeed(id)?.let { speed ->
-                _uiState.update { it.copy(playbackSpeed = speed) }
+        if (com.nuvio.tv.youtube.YouTubeProgress.isYouTubeId(contentId)) {
+            // Live streams have no speed control; leave the saved choice for the next video.
+            val speed = if (youtubeLive || resolvedYouTubeLive) 1f else com.nuvio.tv.youtube.YouTubeSettings.playbackSpeed(context)
+            _uiState.update { it.copy(playbackSpeed = speed) }
+        } else {
+            contentId?.takeIf { it.isNotBlank() }?.let { id ->
+                trackPreferenceDataStore.loadPlaybackSpeed(id)?.let { speed ->
+                    _uiState.update { it.copy(playbackSpeed = speed) }
+                }
             }
         }
         loadRememberedVideoZoom()

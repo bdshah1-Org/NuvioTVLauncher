@@ -99,12 +99,22 @@ jobs:
           NUVIO_BACKEND_URL: ${{ vars.NUVIO_BACKEND_URL }}
           NUVIO_BACKEND_KEY: ${{ vars.NUVIO_BACKEND_KEY }}
           TRAKT_CLIENT_ID: ${{ vars.TRAKT_CLIENT_ID }}
+          UPDATE_FEED_URL: ${{ secrets.NUVIO_HOME_UPDATE_FEED_URL || vars.NUVIO_HOME_UPDATE_FEED_URL }}
+          UPDATE_FEED_LAN_IP: ${{ secrets.NUVIO_HOME_UPDATE_FEED_LAN_IP || vars.NUVIO_HOME_UPDATE_FEED_LAN_IP }}
         run: |
           set -euo pipefail
           umask 077
           : "${NUVIO_BACKEND_URL:?Set NUVIO_BACKEND_URL in the build environment}"
           : "${NUVIO_BACKEND_KEY:?Set NUVIO_BACKEND_KEY in the build environment}"
           : "${TRAKT_CLIENT_ID:?Set TRAKT_CLIENT_ID in the build environment}"
+          : "${UPDATE_FEED_URL:?Set NUVIO_HOME_UPDATE_FEED_URL in the build environment}"
+          case "$UPDATE_FEED_URL" in
+            https://*) ;;
+            *)
+              echo "NUVIO_HOME_UPDATE_FEED_URL must use https://" >&2
+              exit 1
+              ;;
+          esac
           BACKEND="${NUVIO_BACKEND_URL%/}"
           case "$BACKEND" in
             https://*) ;;
@@ -120,6 +130,8 @@ jobs:
             printf 'DEVICE_LOGIN_WEB_BASE_URL=%s/link\n' "$BACKEND"
             printf 'AVATAR_PUBLIC_BASE_URL=%s/storage/v1/object/public/avatars\n' "$BACKEND"
             printf 'TRAKT_CLIENT_ID=%s\n' "$TRAKT_CLIENT_ID"
+            printf 'NUVIO_HOME_UPDATE_FEED_URL=%s\n' "$UPDATE_FEED_URL"
+            printf 'NUVIO_HOME_UPDATE_FEED_LAN_IP=%s\n' "$UPDATE_FEED_LAN_IP"
             printf 'INTRODB_API_URL=https://api.introdb.app/\n'
             printf 'DOVI_NATIVE_ENABLED=true\nDOVI_EXTRACTOR_HOOK_READY=true\nDOVI_ENABLE_REAL_LINK=true\nDOVI_LIBDOVI_PREBUILT_ROOT=DV7/libdovi\n'
           } >> local.properties
